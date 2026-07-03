@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Half-Baked Code Kitchen — Code → 5 Stages</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0a0f;color:#e0d8c8;font-family:'Courier New',monospace;overflow-x:hidden;min-height:100vh}
+#header{text-align:center;padding:20px 10px 10px;position:relative;z-index:10}
+#header h1{font-size:clamp(1.4rem,4vw,2.4rem);background:linear-gradient(90deg,#f0a030,#ff6040,#f0c050);-webkit-background-clip:text;-webkit-text-fill-color:transparent;text-shadow:none;letter-spacing:2px}
+#header p{color:#807060;font-size:.85rem;margin-top:4px}
+#controls{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;padding:8px 10px;position:relative;z-index:10}
+#controls label{color:#a09080;font-size:.75rem;display:flex;align-items:center;gap:6px;cursor:pointer;padding:4px 10px;background:#151520;border-radius:6px;border:1px solid #302820}
+#controls label:hover{background:#201a10;border-color:#504020}
+input[type=radio]{display:none}
+input[type=radio]:checked+label{background:#2a1a10;border-color:#f0a030;color:#f0c050}
+textarea{width:90%;max-width:700px;display:block;margin:8px auto;padding:12px;background:#0d0d14;border:1px solid #2a2030;border-radius:8px;color:#c0b8a0;font-family:'Courier New',monospace;font-size:.85rem;resize:vertical;min-height:80px;max-height:200px}
+textarea:focus{outline:none;border-color:#f0a030;box-shadow:0 0 15px #f0a03030}
+#canvas-wrap{position:relative;width:95%;max-width:1100px;margin:10px auto;aspect-ratio:16/9}
+canvas{width:100%;height:100%;border-radius:12px;background:#080810}
+#slider-row{display:flex;align-items:center;justify-content:center;gap:14px;padding:6px 10px;position:relative;z-index:10}
+#slider-row span{color:#a09080;font-size:.75rem;white-space:nowrap}
+#stage-slider{width:60%;max-width:500px;-webkit-appearance:none;height:6px;border-radius:3px;background:linear-gradient(90deg,#306040,#d0a040,#d06020,#a02010,#201008)}
+#stage-slider::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:#f0a030;cursor:pointer;box-shadow:0 0 10px #f0a03080}
+#stage-label{font-size:1rem;font-weight:bold;min-width:140px;text-align:center}
+#info{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);background:#0d0d14cc;border:1px solid #2a2030;border-radius:8px;padding:8px 16px;font-size:.7rem;color:#605040;text-align:center;z-index:20;backdrop-filter:blur(6px)}
+#event-log{position:fixed;top:0;right:0;width:280px;max-height:70vh;background:#0a0a14cc;border-left:1px solid #2a2030;padding:10px;font-size:.65rem;overflow-y:auto;z-index:20;backdrop-filter:blur(6px)}
+#event-log h3{color:#f0a030;font-size:.8rem;margin-bottom:6px}
+.log-entry{padding:3px 0;border-bottom:1px solid #1a1a24;color:#807060;line-height:1.3}
+.log-entry.warn{color:#d08040}
+.log-entry.error{color:#d04030}
+</style>
+</head>
+<body>
+<div id="header">
+<h1>🍳 Half-Baked Code Kitchen</h1>
+<p>Paste code → watch it transform through 5 stages of baking</p>
+</div>
+<div id="controls">
+<label><input type="radio" name="mode" value="pipeline"><span>📊 Pipeline</span></label>
+<label><input type="radio" name="mode" value="particle"><span>✨ Particle</span></label>
+<label><input type="radio" name="mode" value="interactive" checked><span>🎛️ Interactive</span></label>
+</div>
+<textarea id="code-input" placeholder="Paste your code here to bake it...">function hello() {
+  console.log("Hello, World!");
+  return 42;
+}</textarea>
+<div id="slider-row" style="display:none">
+<span>Raw</span>
+<input type="range" id="stage-slider" min="0" max="5" step="0.1" value="0">
+<span>Burnt</span>
+<span id="stage-label">0: Raw Dough</span>
+</div>
+<div id="canvas-wrap"><canvas id="c"></canvas></div>
+<div id="event-log"><h3>📋 Kitchen Log</h3></div>
+<div id="info">Swipe on mobile to switch modes • Paste code to bake • Drag slider in Interactive mode</div>
+
+<script>
+// Seeded PRNG
+class RNG{constructor(s){this.s=s}next(){this.s=(this.s*1664525+1013904223)&0x7FFFFFFF;return this.s/0x7FFFFFFF}int(a,b){return a+Math.floor(this.next()*(b-a))}}
+
+const canvas=document.getElementById('c');
+const ctx=canvas.getContext('2d');
+const codeInput=document.getElementById('code-input');
+const sliderRow=document.getElementById('slider-row');
+const stageSlider=document.getElementById('stage-slider');
+const stageLabel=document.getElementById('stage-label');
+const eventLog=document.getElementById('event-log');
+const rng=new RNG(42);
+
+let W,H;
+let mode='interactive';
+let stageValue=0;
+let particles=[];
+let animFrame=0;
+let codeLines=[];
+let hoveredParticle=null;
+let touchX=0;
+
+const STAGES=[
+  {name:'Raw Dough',color:'#30c080',icon:'🌾',glow:'#30c08060'},
+  {name:'Mixed',color:'#80b040',icon:'🥣',glow:'#80b04060'},
+  {name:'Rising',color:'#d0a030',icon:'🫧',glow:'#d0a03060'},
+  {name:'Baked',color:'#d07030',icon:'🍞',glow:'#d0703060'},
+  {name:'Burnt',color:'#a03020',icon:'🔥',glow:'#a0302060'},
+  {name:'Charred',color:'#301008',icon:'💀',glow:'#30100860'}
+];
+
+// Token types for code parsing
+const KEYWORDS=new Set(['function','const','let','var','return','if','else','for','while','class','new','this','import','from','export','default','async','await','try','catch','throw','switch','case','break','continue','do','in','of','typeof','instanceof','void','delete','yield','extends','super','static','get','set','interface','type','enum','implements','public','private','protected','readonly','abstract','declare','namespace','module','require','console','log','String','Number','Boolean','Array','Object','Math','Date','Promise','JSON','RegExp','Error','setTimeout','setInterval']);
+
+function tokenize(code){
+  const tokens=[];
+  let i=0;
+  while(i<code.length){
+    if(/\s/.test(code[i])){i++;continue}
+    if(code[i]==='"'||code[i]==="'"){
+      const q=code[i];let s=q;i++;
+      while(i<code.length&&code[i]!==q){s+=code[i];i++}
+      if(i<code.length){s+=code[i];i++}
+      tokens.push({text:s,type:'string'});continue}
+    if(code[i]==='/'&&i+1<code.length&&code[i+1]==='/'){
+      let s='';while(i<code.length&&code[i]!==`\n`){s+=code[i];i++}
+      tokens.push({text:s,type:'comment'});continue}
+    if(/\d/.test(code[i])){
+      let s='';while(i<code.length&&/[\d.xXa-fA-F]/.test(code[i])){s+=code[i];i++}
+      tokens.push({text:s,type:'number'});continue}
+    if(/[a-zA-Z_$]/.test(code[i])){
+      let s='';while(i<code.length&&/[a-zA-Z0-9_$]/.test(code[i])){s+=code[i];i++}
+      if(KEYWORDS.has(s))tokens.push({text:s,type:'keyword'});
+      else if(/[A-Z]/.test(s[0]))tokens.push({text:s,type:'class'});
+      else tokens.push({text:s,type:'identifier'});
+      continue}
+    tokens.push({text:code[i],type:'operator'});i++}
+  return tokens}
+
+function mutateToken(token,stage){
+  let t=token.text;
+  const r=rng;
+  switch(Math.floor(stage)){
+    case 0:return{...token};
+    case 1:{const ops=['swap','case','remove'];const op=ops[r.int(0,3)];
+      if(op==='swap'){const c=t.split('');const i1=r.int(0,c.length-1);const i2=r.int(0,c.length-1);[c[i1],c[i2]]=[c[i2],c[i1]];return{...token,text:c.join('')}}
+      if(op==='case')return{...token,text:t===t.toUpperCase()?t.toLowerCase():t.toUpperCase()};
+      if(t.length>2&&r.next()>0.5){return{...token,text:t.slice(0,-1)}}
+      return{...token}}
+    case 2:{if(r.next()>0.6){const pad=' '.repeat(r.int(1,4));return{...token,text:pad+t+pad}}
+      if(r.next()>0.7){const reps=['=>','#','~','++'];return{...token,text:t+r.reps[r.int(0,reps.length)]}}
+      return{...token}}
+    case 3:{const ops=['transpile','minify','obfuscate'];const op=ops[r.int(0,3)];
+      if(op==='transpile'){const kw={function:'fn',const:'let',return:'ret',if:'if_','else':'els_'};
+        if(kw[t])return{...token,text:kw[t]};const rep=t.split('').map(c=>{const a=c.charCodeAt(0);return String.fromCharCode((a+1)%128)}).join('');return{...token,text:rep}}
+      if(op==='minify'){return{...token,text:t.replace(/\s/g,'').replace(/function/g,'f').replace(/return/g,'r')}}
+      const hex=t.split('').map(c=>c.charCodeAt(0).toString(16)).join('');
+      return{...token,text:'\\x'+hex.match(/.{2}/g).join('\\x')}}
+    default:{const ops=['base64','hex','rot13'];const op=ops[r.int(0,3)];
+      if(op==='hex')return{...token,text:t.split('').map(c=>'0x'+c.charCodeAt(0).toString(16).padStart(2,'0')).join(' ')}
+      if(op==='base64')try{return{...token,text:atob(btoa(t)).split('').reverse().join('')}}catch(e){}
+      return{...token,text:t.split('').map(c=>{const a=c.charCodeAt(0);return a>=65&&a<=90?String.fromCharCode(65+(a-65+13)%26):a>=97&&a<=122?String.fromCharCode(97+(a-97+13)%26):c}).join('')}}
+  }return{...token}}
+
+class Particle{
+  constructor(x,y,char,token,color){
+    this.ox=x;this.oy=y;this.x=x;this.y=y;this.char=char;this.token=token;this.baseColor=color;
+    this.vx=(rng.next()-0.5)*2;this.vy=(rng.next()-0.5)*2;
+    this.life=1;this.size=14;this.alive=true;
+    this.trail=[];this.sparkle=rng.next();
+    this.targetX=x;this.targetY=y;this.arrived=false}
+  update(stage,t){
+    if(!this.alive)return;
+    const drift=stage*0.5;
+    this.vx+=(rng.next()-0.5)*drift;this.vy+=(rng.next()-0.5)*drift;
+    this.vx*=0.96;this.vy*=0.96;
+    this.trail.push({x:this.x,y:this.y,alpha:0.5});
+    if(this.trail.length>8)this.trail.shift();
+    this.trail.forEach(t2=>t2.alpha*=0.85);
+    this.x+=this.vx;this.y+=this.vy;
+    if(stage<3){this.arrived=false;return}
+    const dx=this.ox-this.x;const dy=this.oy-this.y;
+    this.vx+=dx*0.02;this.vy+=dy*0.02;
+    this.vx*=0.93;this.vy*=0.93;
+    this.x+=this.vx;this.y+=this.vy;
+    if(Math.abs(dx)<1&&Math.abs(dy)<1)this.arrived=true}
+  draw(ctx,alpha){
+    if(!this.alive||alpha<0.01)return;
+    for(let i=0;i<this.trail.length;i++){
+      const t=this.trail[i];
+      ctx.globalAlpha=t.alpha*alpha*0.3;
+      ctx.fillStyle=this.baseColor;
+      ctx.font=this.size+'px monospace';
+      ctx.fillText(this.char,t.x,t.y)}
+    ctx.globalAlpha=alpha;
+    ctx.fillStyle=this.baseColor;
+    ctx.font=this.size+'px monospace';
+    ctx.fillText(this.char,this.x,this.y);
+    if(this.sparkle>0.95){
+      ctx.fillStyle=`hsla(${(animFrame*3+this.sparkle*100)%360},100%,70%,${alpha*0.5})`;
+      ctx.beginPath();ctx.arc(this.x+4,this.y-4,2,0,Math.PI*2);ctx.fill()}}
+  contains(px,py){return Math.abs(px-this.x)<15&&Math.abs(py-this.y)<15}}
+
+function layoutCode(tokens,stage){
+  const layout=[];
+  const cols=8+Math.floor(stage)*2;
+  const lines=Math.ceil(tokens.length/Math.max(1,cols));
+  let row=0;let col=0;
+  for(let i=0;i<tokens.length;i++){
+    const mutated=mutateToken(tokens[i],stage);
+    const baseX=50+col*100;const baseY=60+row*28;
+    const jitter=stage*3;
+    layout.push({token:mutated,x:baseX+(rng.next()-0.5)*jitter,y:baseY+(rng.next()-0.5)*jitter,row,col});
+    col++;if(col>=cols){col=0;row++}}
+  return layout}
+
+function createParticles(layout){
+  particles=[];
+  for(const item of layout){
+    const color=STAGES[Math.min(Math.floor(stageValue),5)].color;
+    particles.push(new Particle(item.x,item.y,item.token.text[0],item.token,color))}
+  for(const p of particles)p.ox=p.x;p.oy=p.y}
+
+function drawGrid(ctx,alpha){
+  ctx.globalAlpha=alpha*0.05;
+  ctx.strokeStyle='#403020';ctx.lineWidth=1;
+  for(let x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
+  for(let y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+  ctx.globalAlpha=1}
+
+function drawStageBar(ctx){
+  const bw=W*0.8;const bh=24;const bx=(W-bw)/2;const by=H-50;
+  for(let i=0;i<6;i++){
+    const x=bx+i*(bw/6);const w=bw/6;
+    const s=STAGES[i];
+    ctx.fillStyle=s.color+'30';ctx.fillRect(x+2,by,w-4,bh-4);
+    ctx.strokeStyle=s.color+'60';ctx.lineWidth=1;ctx.strokeRect(x+2,by,w-4,bh-4);
+    ctx.fillStyle=s.color;ctx.font='10px sans-serif';ctx.textAlign='center';
+    ctx.fillText(s.icon+' '+s.name,x+w/2,by+15);
+    ctx.textAlign='start'}
+  const thumbX=bx+(stageValue/5)*(bw);
+  ctx.fillStyle='#f0a030';ctx.beginPath();
+  ctx.arc(thumbX,by+bh/2,10,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#0a0a0f';ctx.font='bold 10px sans-serif';ctx.textAlign='center';
+  ctx.fillText(Math.round(stageValue),thumbX,by+bh/2+4);ctx.textAlign='start'}
+
+function drawCodeLayout(ctx,layout,alpha){
+  const stage=Math.min(Math.floor(stageValue),5);
+  for(const item of layout){
+    const token=item.token;
+    let color='#c0b8a0';
+    if(token.type==='keyword')color=STAGES[stage].color;
+    else if(token.type==='string')color='#d0a0e0';
+    else if(token.type==='comment')color='#506050';
+    else if(token.type==='number')color='#d09060';
+    else if(token.type==='class')color='#60a0d0';
+    ctx.globalAlpha=alpha;
+    ctx.fillStyle=color;
+    ctx.font='13px monospace';
+    ctx.fillText(token.text,item.x,item.y);
+    ctx.globalAlpha=1}
+  drawStageBar(ctx)}
+
+function drawParticles(ctx){
+  let active=0;
+  for(const p of particles){
+    p.update(stageValue,animFrame);
+    if(p.alive){p.draw(ctx,0.9);active++}
+  }
+  // Draw connections in mixed stage
+  if(stageValue>=1&&stageValue<3){
+    ctx.globalAlpha=0.15;ctx.strokeStyle='#f0a030';ctx.lineWidth=0.5;
+    const maxD=80;
+    for(let i=0;i<Math.min(particles.length,50);i+=3){
+      for(let j=i+1;j<Math.min(particles.length,50);j+=3){
+        const dx=particles[i].x-particles[j].x;
+        const dy=particles[i].y-particles[j].y;
+        const d=Math.sqrt(dx*dx+dy*dy);
+        if(d<maxD){ctx.globalAlpha=(1-d/maxD)*0.2;ctx.beginPath();ctx.moveTo(particles[i].x,particles[i].y);ctx.lineTo(particles[j].x,particles[j].y);ctx.stroke()}}}}
+  ctx.globalAlpha=1}
+
+function drawPipeline(ctx,layout){
+  const stage=Math.min(Math.floor(stageValue),5);
+  const cols=6;const rows=Math.ceil(6/cols);
+  const cellW=W/cols;const cellH=H/rows;
+  for(let s=0;s<6;s++){
+    const cx=s%cols;const cy=Math.floor(s/cols);
+    const px=cx*cellW+5;const py=cy*cellH+5;
+    const pw=cellW-10;const ph=cellH-10;
+    ctx.fillStyle='#0d0d18';ctx.fillRect(px,py,pw,ph);
+    ctx.strokeStyle=STAGES[s].color+(s<=stage?'#80':'#30');ctx.lineWidth=s<=stage?2:1;
+    ctx.strokeRect(px,py,pw,ph);
+    // Mini code preview
+    ctx.fillStyle=STAGES[s].color;ctx.font='9px monospace';
+    const miniTokens=layout.filter((_,idx)=>idx%3===s);
+    miniTokens.slice(0,8).forEach((t,i)=>{
+      const mx=px+5+(i%4)*pw/4;const my=py+15+Math.floor(i/4)*14;
+      ctx.fillText(t.token.text.slice(0,12),mx,my)});
+    // Stage label
+    ctx.fillStyle='#f0a030';ctx.font='bold 11px sans-serif';
+    ctx.fillText(STAGES[s].icon+' Stage '+(s+1),px+5,py+10);
+    ctx.fillStyle=STAGES[s].color;ctx.font='10px sans-serif';
+    ctx.fillText(STAGES[s].name,px+5,py+22);
+    if(s===Math.floor(stageValue)){ctx.shadowColor='#f0a030';ctx.shadowBlur=10;ctx.strokeRect(px,py,pw,ph);ctx.shadowBlur=0}}
+  // Title
+  ctx.fillStyle='#e0d8c8';ctx.font='bold 14px sans-serif';ctx.textAlign='center';
+  ctx.fillText('🍳 BAKING STAGES OVERVIEW',W/2,18);ctx.textAlign='start'}
+
+function drawParticleMode(ctx){
+  // Full screen particle field
+  const stage=Math.min(Math.floor(stageValue),5);
+  // Ambient floating particles
+  const colors=STAGES.map(s=>s.color);
+  for(let i=0;i<200;i++){
+    const x=(rng.next()*W+animFrame*0.02*(i%3-1))%W;
+    const y=(rng.next()*H+animFrame*0.01*(i%2*2-1))%H;
+    ctx.fillStyle=colors[i%6]+'20';ctx.font=(4+rng.next()*4)+'px monospace';
+    const ch='abcdefghijklmnopqrstuvwxyz0123456789'.split('')[rng.int(0,36)];
+    ctx.fillText(ch,x,y)}
+  drawParticles(ctx);
+  // Overlay code at current stage
+  ctx.globalAlpha=0.6;
+  const currentLayout=layoutCode(tokenize(codeInput.value||'function hello(){}'),stageValue);
+  drawCodeLayout(ctx,currentLayout,0.6);
+  ctx.globalAlpha=1;
+  // Center badge
+  ctx.fillStyle=STAGES[stage].color;ctx.font='bold 24px sans-serif';ctx.textAlign='center';
+  ctx.fillText(STAGES[stage].icon+' Stage '+(stage+1)+': '+STAGES[stage].name,W/2,H/2);
+  ctx.font='12px monospace';ctx.fillStyle='#807060';
+  ctx.fillText('Drag to interact • Code particles swirl around you',W/2,H/2+24);
+  ctx.textAlign='start'}
+
+function render(){
+  animFrame++;
+  ctx.clearRect(0,0,W,H);
+  drawGrid(ctx,1);
+  const tokens=tokenize(codeInput.value||'function hello(){}');
+  const layout=layoutCode(tokens,stageValue);
+  if(particles.length!==layout.length)createParticles(layout);
+  switch(mode){
+    case'pipeline':drawPipeline(ctx,layout);break;
+    case'particle':drawParticleMode(ctx);break;
+    case'interactive':
+    default:
+      drawCodeLayout(ctx,layout,1);
+      drawParticles(ctx);
+      drawStageBar(ctx);
+      ctx.fillStyle='#e0d8c8';ctx.font='bold 14px sans-serif';ctx.textAlign='center';
+      ctx.fillText(STAGES[Math.min(Math.floor(stageValue),5)].icon+' Stage '+(Math.min(Math.floor(stageValue),5)+1)+': '+STAGES[Math.min(Math.floor(stageValue),5)].name,W/2,30);
+      ctx.font='11px monospace';ctx.fillStyle='#807060';
+      ctx.fillText('Drag slider to scrub through baking stages',W/2,50);
+      ctx.textAlign='start';
+  }
+  requestAnimationFrame(render)}
+
+function addLog(msg,type=''){
+  const entry=document.createElement('div');
+  entry.className='log-entry'+(type?' '+type:'');
+  const now=new Date().toLocaleTimeString();
+  entry.textContent='['+now+'] '+msg;
+  const h3=document.querySelector('#event-log h3');
+  if(h3.nextSibling)h3.after(entry);
+  else entryLog.appendChild(entry);
+  while(entryLog.children.length>50)entryLog.removeChild(entryLog.lastChild)}
+
+function init(){
+  const dpr=window.devicePixelRatio||1;
+  const rect=canvas.parentElement.getBoundingClientRect();
+  W=rect.width;H=rect.width*9/16;
+  canvas.width=W*dpr;canvas.height=H*dpr;
+  canvas.style.width=W+'px';canvas.style.height=H+'px';
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  stageSlider.value=0;stageValue=0;
+  particles=[];
+  addLog('Kitchen initialized 🍳');
+  addLog('Code loaded: '+(codeInput.value||'').split('\n').length+' lines','warn');
+  render()}
+
+// Mode switching
+document.querySelectorAll('input[name=mode]').forEach(radio=>{
+  radio.addEventListener('change',e=>{
+    mode=e.target.value;
+    sliderRow.style.display=mode==='interactive'?'flex':'none';
+    addLog('Mode switched to: '+mode);
+    particles=[];
+    if(mode!=='interactive'){stageValue=Math.min(Math.floor(stageValue),5)}
+    else{stageValue=stageSlider.value}
+  })});
+
+// Slider interaction
+stageSlider.addEventListener('input',e=>{
+  stageValue=parseFloat(e.target.value);
+  const s=Math.floor(stageValue);
+  stageLabel.textContent=s+': '+STAGES[s].name;
+  stageLabel.style.color=STAGES[s].color;
+  particles=[];
+  addLog('Stage changed: '+s+' - '+STAGES[s].name+(s>=4?' 🔥':''));
+});
+
+// Code input listener
+let bakeTimeout=null;
+codeInput.addEventListener('input',()=>{
+  if(bakeTimeout)clearTimeout(bakeTimeout);
+  bakeTimeout=setTimeout(()=>{
+    addLog('Code updated — particles reset');
+    createParticles(layoutCode(tokenize(codeInput.value),stageValue));
+    stageSlider.value=0;stageValue=0;
+    const s=STAGES[0];stageLabel.textContent='0: '+s.name;stageLabel.style.color=s.color;
+  },800);
+});
+
+// Mouse/touch interaction for particles
+canvas.addEventListener('mousemove',e=>{
+  const rect=canvas.getBoundingClientRect();
+  const mx=e.clientX-rect.left;const my=e.clientY-rect.top;
+  for(const p of particles){
+    if(p.contains(mx,my)){hoveredParticle=p;p.vx=(rng.next()-0.5)*10;p.vy=(rng.next()-0.5)*10;addLog('Token: '+p.token.text.slice(0,20),'warn');break}}
+});
+canvas.addEventListener('click',e=>{
+  const rect=canvas.getBoundingClientRect();
+  const mx=e.clientX-rect.left;const my=e.clientY-rect.top;
+  for(const p of particles){
+    if(p.contains(mx,my)){p.vx=(rng.next()-0.5)*20;p.vy=-5;
+      ctx.fillStyle='#f0a030';ctx.font='13px monospace';ctx.fillText(p.token.text,mx,my-20);
+      addLog('🔨 Token clicked: '+p.token.text.slice(0,20),'error');break}}
+});
+canvas.addEventListener('touchstart',e=>{
+  e.preventDefault();const rect=canvas.getBoundingClientRect();
+  const t=e.touches[0];touchX=t.clientX-rect.left;
+},{passive:false});
+canvas.addEventListener('touchmove',e=>{
+  e.preventDefault();const rect=canvas.getBoundingClientRect();
+  const t=e.touches[0];const mx=t.clientX-rect.left;
+  const dx=mx-touchX;touchX=mx;
+  if(mode==='particle'){
+    for(const p of particles){p.vx+=dx*0.1;p.vy+=rng.next()*2-1}
+  }else{stageValue+=dx*0.01;stageValue=Math.max(0,Math.min(5,stageValue));
+    stageSlider.value=stageValue;
+    const s=Math.floor(stageValue);
+    stageLabel.textContent=s+': '+STAGES[s].name;
+    stageLabel.style.color=STAGES[s].color;
+    particles=[]}
+},{passive:false});
+
+window.addEventListener('resize',init);
+window.addEventListener('load',init);
+addLog('🍳 Half-Baked Kitchen ready — paste code to begin');
+addLog('Try: Interactive mode + slider, or Pipeline for all stages','warn');
+</script>
+</body>
+</html>
